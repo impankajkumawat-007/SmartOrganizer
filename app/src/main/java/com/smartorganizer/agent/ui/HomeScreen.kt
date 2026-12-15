@@ -352,6 +352,11 @@ private fun FolderCard(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
+        Text(
+            "On Android 16+, Gemini can scan this same folder and sort files without opening the app.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (state.processingName != null) {
             Text("Sorting ${state.processingName}", color = Moss, style = MaterialTheme.typography.bodyMedium)
         }

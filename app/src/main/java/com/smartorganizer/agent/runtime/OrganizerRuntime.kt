@@ -34,6 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -57,6 +58,7 @@ class OrganizerRuntime(private val app: Application) {
     private val scanner = InboxScanner(app)
     private val organizer = FileOrganizer(app)
     private val skippedUris = ConcurrentHashMap.newKeySet<String>()
+    private val processingUris = ConcurrentHashMap.newKeySet<String>()
     private val watchGeneration = AtomicInteger(0)
     private var watchJob: Job? = null
 
@@ -458,7 +460,7 @@ class OrganizerRuntime(private val app: Application) {
         watchJob = ioScope.launch {
             while (isActive && watchGeneration.get() == generation) {
                 try {
-                    processInboxOnce()
+                    processInboxOnce(maxFiles = 0)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -514,47 +516,188 @@ class OrganizerRuntime(private val app: Application) {
         recordFailure("Could not organize $fileName", error)
     }
 
+    /**
+     * Lists unsorted files in the inbox folder already chosen in the app.
+     * Does not pick a new folder and does not move files.
+     */
+    suspend fun getInboxStatus(): InboxStatusSnapshot {
+        hydrateFromPreferences()
+        return buildInboxStatusUnlocked()
+    }
+
+    /**
+     * Scans the already selected inbox folder and returns pending files.
+     */
+    suspend fun scanSelectedInbox(): InboxStatusSnapshot {
+        val status = getInboxStatus()
+        if (!status.folderSelected) throw MissingInboxFolderException()
+        return status
+    }
+
+    /**
+     * Scans the already selected inbox folder and files pending documents into category folders.
+     * [maxFiles] of 0 means organize every pending file.
+     */
+    suspend fun organizeSelectedInbox(maxFiles: Int = 0): OrganizePassSnapshot {
+        val status = getInboxStatus()
+        if (!status.folderSelected) throw MissingInboxFolderException()
+        if (!status.modelReady) throw ModelNotReadyException()
+        ensureEngineLoadedAndWait()
+        return processInboxOnce(maxFiles)
+    }
+
     fun ensureEngineLoaded() {
         llmScope.launch {
-            llmMutex.withLock {
-                val model = _uiState.value.selectedModel
-                val path = downloader.modelFile(model).absolutePath
-                if (classifier.isLoaded(path)) {
-                    _uiState.update { it.copy(engineReady = true) }
-                    return@withLock
-                }
-                _uiState.update {
-                    it.copy(engineBusy = true, statusMessage = "Loading ${model.displayName} into memory…")
-                }
-                try {
-                    classifier.load(model, path, app.cacheDir.path)
-                    _uiState.update {
-                        it.copy(
-                            engineReady = true,
-                            engineBusy = false,
-                            statusMessage = "${model.displayName} is ready. New inbox files will be sorted by meaning.",
-                            errorMessage = null,
-                        )
-                    }
-                } catch (error: Exception) {
-                    _uiState.update {
-                        it.copy(engineReady = false, engineBusy = false)
-                    }
-                    recordFailure("Could not load ${model.displayName}", error)
-                }
-            }
+            runCatching { ensureEngineLoadedAndWait() }
         }
     }
 
-    suspend fun processInboxOnce(): Int {
-        val folderUri = _uiState.value.watchFolderUri ?: return 0
+    suspend fun ensureEngineLoadedAndWait() {
+        withContext(llmDispatcher) {
+            llmMutex.withLock { loadEngineLocked() }
+        }
+    }
+
+    private suspend fun loadEngineLocked() {
+        val model = _uiState.value.selectedModel
+        val path = downloader.modelFile(model).absolutePath
+        if (classifier.isLoaded(path)) {
+            _uiState.update { it.copy(engineReady = true) }
+            return
+        }
+        _uiState.update {
+            it.copy(engineBusy = true, statusMessage = "Loading ${model.displayName} into memory…")
+        }
+        try {
+            classifier.load(model, path, app.cacheDir.path)
+            _uiState.update {
+                it.copy(
+                    engineReady = true,
+                    engineBusy = false,
+                    statusMessage = "${model.displayName} is ready. New inbox files will be sorted by meaning.",
+                    errorMessage = null,
+                )
+            }
+        } catch (error: Exception) {
+            _uiState.update {
+                it.copy(engineReady = false, engineBusy = false)
+            }
+            recordFailure("Could not load ${model.displayName}", error)
+            throw error
+        }
+    }
+
+    suspend fun processInboxOnce(maxFiles: Int = 0): OrganizePassSnapshot {
+        return processInboxOnceUnlocked(maxFiles)
+    }
+
+    private suspend fun hydrateFromPreferences() {
+        val model = ModelCatalog.byId(preferences.selectedModelId.first())
+        val uri = preferences.watchFolderUri.first()
+        val folders = preferences.folders.first()
+        val name = uri?.let { DocumentFile.fromTreeUri(app, Uri.parse(it))?.name }
+        val modelReady = downloader.currentStatus(model) is DownloadStatus.Ready
+        _uiState.update {
+            it.copy(
+                selectedModel = model,
+                downloadTotal = model.expectedBytes,
+                watchFolderUri = uri,
+                watchFolderName = name,
+                folders = folders,
+                modelReady = modelReady,
+            )
+        }
+    }
+
+    private suspend fun buildInboxStatusUnlocked(): InboxStatusSnapshot {
+        val state = _uiState.value
+        val folderUri = state.watchFolderUri
+        val folders = state.folders
+        val categoryNames = folders.map { it.name }
+        if (folderUri.isNullOrBlank()) {
+            return InboxStatusSnapshot(
+                folderSelected = false,
+                folderName = "",
+                pendingFileCount = 0,
+                pendingFiles = emptyList(),
+                categoryFolders = categoryNames,
+                modelReady = state.modelReady,
+                modelName = state.selectedModel.displayName,
+                watching = state.watching,
+                message = "No inbox folder is selected. Open Smart Organizer and choose a folder first.",
+            )
+        }
+        val tree = Uri.parse(folderUri)
+        val root = withContext(Dispatchers.IO) { scanner.root(tree) }
+        if (root == null) {
+            return InboxStatusSnapshot(
+                folderSelected = false,
+                folderName = state.watchFolderName.orEmpty(),
+                pendingFileCount = 0,
+                pendingFiles = emptyList(),
+                categoryFolders = categoryNames,
+                modelReady = state.modelReady,
+                modelName = state.selectedModel.displayName,
+                watching = state.watching,
+                message = "Could not open the inbox folder. Open Smart Organizer and choose it again.",
+            )
+        }
+        val listed = withContext(Dispatchers.IO) { scanner.listInbox(tree, categoryNames) }
+        val pending = listed.filter { inboxFileNeedsSort(it) }
+        val files = pending.map { file ->
+            InboxFileSnapshot(
+                name = file.name ?: "unnamed file",
+                mimeType = file.type ?: "application/octet-stream",
+                sizeBytes = file.length(),
+            )
+        }
+        val folderName = root.name ?: state.watchFolderName ?: "inbox"
+        val nextStep = when {
+            !state.modelReady -> "The inbox has ${files.size} unsorted file(s). Download ${state.selectedModel.displayName} in Smart Organizer, then organize."
+            files.isEmpty() -> "Inbox “$folderName” has no unsorted files."
+            else -> "Inbox “$folderName” has ${files.size} unsorted file(s) ready to organize."
+        }
+        return InboxStatusSnapshot(
+            folderSelected = true,
+            folderName = folderName,
+            pendingFileCount = files.size,
+            pendingFiles = files,
+            categoryFolders = categoryNames,
+            modelReady = state.modelReady,
+            modelName = state.selectedModel.displayName,
+            watching = state.watching,
+            message = nextStep,
+        )
+    }
+
+    private suspend fun processInboxOnceUnlocked(maxFiles: Int): OrganizePassSnapshot {
+        val folderUri = _uiState.value.watchFolderUri
+        val folderName = _uiState.value.watchFolderName.orEmpty()
+        if (folderUri.isNullOrBlank()) {
+            return OrganizePassSnapshot(
+                folderName = folderName,
+                processedCount = 0,
+                moved = emptyList(),
+                failed = emptyList(),
+                remainingCount = 0,
+                message = "No inbox folder is selected.",
+            )
+        }
         return try {
             val tree = Uri.parse(folderUri)
             val root = withContext(Dispatchers.IO) { scanner.root(tree) }
                 ?: run {
                     recordFailure("Could not open the inbox folder. Pick it again.")
-                    return 0
+                    return OrganizePassSnapshot(
+                        folderName = folderName,
+                        processedCount = 0,
+                        moved = emptyList(),
+                        failed = listOf("Could not open the inbox folder."),
+                        remainingCount = 0,
+                        message = "Could not open the inbox folder. Pick it again.",
+                    )
                 }
+            val displayName = root.name ?: folderName.ifBlank { "inbox" }
             val folderNames = _uiState.value.folders.map { it.name }
             val listed = withContext(Dispatchers.IO) { scanner.listInbox(tree, folderNames) }
             val files = buildList {
@@ -562,26 +705,57 @@ class OrganizerRuntime(private val app: Application) {
                     if (inboxFileNeedsSort(file)) add(file)
                 }
             }
-            var processed = 0
-            for (file in files) {
-                processDocument(root, file)
-                processed += 1
+            val limit = if (maxFiles > 0) maxFiles else files.size
+            val toProcess = files.take(limit)
+            val moved = mutableListOf<OrganizedFileSnapshot>()
+            val failed = mutableListOf<String>()
+            for (file in toProcess) {
+                when (val result = processDocument(root, file)) {
+                    is DocumentProcessResult.Moved -> moved += result.snapshot
+                    is DocumentProcessResult.Failed -> failed += "${result.fileName}: ${result.error}"
+                    DocumentProcessResult.Skipped -> Unit
+                }
             }
-            processed
+            val remaining = (files.size - toProcess.size).coerceAtLeast(0)
+            val message = when {
+                toProcess.isEmpty() -> "No unsorted files in $displayName."
+                failed.isEmpty() && remaining == 0 -> "Organized ${moved.size} file(s) in $displayName."
+                failed.isEmpty() -> "Organized ${moved.size} file(s) in $displayName. $remaining still waiting."
+                else -> "Organized ${moved.size} file(s) in $displayName. ${failed.size} failed."
+            }
+            OrganizePassSnapshot(
+                folderName = displayName,
+                processedCount = toProcess.size,
+                moved = moved,
+                failed = failed,
+                remainingCount = remaining,
+                message = message,
+            )
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             recordFailure("Could not scan the inbox folder", error)
-            0
+            OrganizePassSnapshot(
+                folderName = folderName,
+                processedCount = 0,
+                moved = emptyList(),
+                failed = listOf(error.message ?: "Could not scan the inbox folder"),
+                remainingCount = 0,
+                message = "Could not scan the inbox folder.",
+            )
         }
     }
 
     private suspend fun processDocument(
         root: DocumentFile,
         file: DocumentFile,
-    ) {
+    ): DocumentProcessResult {
         val fileUri = file.uri.toString()
-        if (!inboxFileNeedsSort(file)) return
+        if (!processingUris.add(fileUri)) return DocumentProcessResult.Skipped
+        if (!inboxFileNeedsSort(file)) {
+            processingUris.remove(fileUri)
+            return DocumentProcessResult.Skipped
+        }
 
         val fileName = file.name ?: "unnamed file"
         _uiState.update { it.copy(processingName = fileName, statusMessage = "Reading $fileName…") }
@@ -657,12 +831,22 @@ class OrganizerRuntime(private val app: Application) {
                     statusMessage = "${currentPreview.displayName} → ${classification.folder}",
                 )
             }
+            return DocumentProcessResult.Moved(
+                OrganizedFileSnapshot(
+                    fileName = currentPreview.displayName,
+                    destinationFolder = classification.folder,
+                    reason = classification.reason,
+                    confidence = classification.confidence,
+                ),
+            )
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             skipFailedFile(fileUri, fileName, error)
+            return DocumentProcessResult.Failed(fileName, error.message.orEmpty())
         } finally {
             preview?.cleanup()
+            processingUris.remove(fileUri)
         }
     }
 

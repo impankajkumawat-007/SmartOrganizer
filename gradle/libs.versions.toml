@@ -1,7 +1,7 @@
 [versions]
-agp = "8.8.2"
-kotlin = "2.3.21"
-ksp = "2.3.0"
+agp = "9.1.1"
+kotlin = "2.4.20"
+ksp = "2.3.12"
 composeBom = "2025.01.01"
 coreKtx = "1.15.0"
 lifecycle = "2.8.7"
@@ -14,6 +14,7 @@ documentfile = "1.0.1"
 litertlm = "0.18.0"
 mlkitText = "16.0.1"
 coroutinesPlayServices = "1.10.2"
+appfunctions = "1.0.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -39,9 +40,10 @@ androidx-documentfile = { group = "androidx.documentfile", name = "documentfile"
 litertlm = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertlm" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitText" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
+androidx-appfunctions = { group = "androidx.appfunctions", name = "appfunctions", version.ref = "appfunctions" }
+androidx-appfunctions-compiler = { group = "androidx.appfunctions", name = "appfunctions-compiler", version.ref = "appfunctions" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

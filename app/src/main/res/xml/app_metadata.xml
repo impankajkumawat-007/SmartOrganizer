@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:instructions="Smart Organizer watches one inbox folder the user already chose in the app. It reads files with on-device OCR, classifies them with an on-device model, and moves them into category folders such as Grocery, Resume, Ticket, or custom names the user added. Functions never pick a new folder; they only scan and organize the already selected inbox.
+Operational patterns:
+- Call getInboxStatus first to learn whether a folder is selected, whether the model is downloaded, and how many unsorted files are waiting.
+- Call scanInbox to list unsorted files in that inbox. Category subfolders are not scanned.
+- Call organizeInbox to classify those files and move them into category folders under the same inbox. Pass maxFiles=0 to organize every pending file.
+Constraints:
+- The user must already have chosen an inbox folder in Smart Organizer. If folderSelected is false, ask them to open the app and tap Choose folder.
+- organizeInbox requires the on-device model to be downloaded in the app. If modelReady is false, ask them to open Smart Organizer and download the model.
+- Do not request file URIs, paths, or a different folder. Do not delete files except as part of moving them into a category folder."
+    appfn:displayDescription="@string/app_function_display_description" />

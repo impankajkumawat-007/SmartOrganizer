@@ -4,4 +4,5 @@
     <string name="watch_channel_name">Folder watch</string>
     <string name="watch_notification_title">Watching inbox</string>
     <string name="watch_notification_text">New files are classified offline with Gemma 4</string>
+    <string name="app_function_display_description">Scan the selected inbox folder and file documents into your categories.</string>
 </resources>
