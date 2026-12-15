@@ -19,6 +19,8 @@ import com.smartorganizer.agent.llm.GemmaClassifier
 import com.smartorganizer.agent.llm.ModelCatalog
 import com.smartorganizer.agent.llm.ModelDownloader
 import com.smartorganizer.agent.llm.OrganizerModel
+import com.smartorganizer.agent.bridge.BridgeService
+import com.smartorganizer.agent.bridge.HttpBridgeConfig
 import com.smartorganizer.agent.service.OrganizerService
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -97,6 +99,29 @@ class OrganizerRuntime(private val app: Application) {
         ioScope.launch {
             database.trainingExampleDao().observeCount().collect { count ->
                 _uiState.update { it.copy(trainingExampleCount = count) }
+            }
+        }
+        ioScope.launch {
+            preferences.httpBridgeEnabled.collect { enabled ->
+                _uiState.update { it.copy(httpBridgeEnabled = enabled) }
+            }
+        }
+        ioScope.launch {
+            preferences.httpBridgeAllowLan.collect { allowLan ->
+                _uiState.update { it.copy(httpBridgeAllowLan = allowLan) }
+            }
+        }
+        ioScope.launch {
+            preferences.httpBridgeToken.collect { token ->
+                _uiState.update { it.copy(httpBridgeToken = token) }
+            }
+        }
+    }
+
+    fun startHttpBridgeIfEnabled() {
+        ioScope.launch {
+            if (preferences.httpBridgeEnabled.first()) {
+                BridgeService.start(app)
             }
         }
     }
@@ -422,6 +447,76 @@ class OrganizerRuntime(private val app: Application) {
         downloader.cancel()
     }
 
+    fun setHttpBridgeEnabled(enabled: Boolean) {
+        ioScope.launch {
+            if (enabled) {
+                val token = preferences.ensureHttpBridgeToken()
+                preferences.setHttpBridgeEnabled(true)
+                _uiState.update {
+                    it.copy(
+                        httpBridgeEnabled = true,
+                        httpBridgeToken = token,
+                        errorMessage = null,
+                        statusMessage = "HTTP bridge is on. Use the token from this phone.",
+                    )
+                }
+                BridgeService.start(app)
+            } else {
+                preferences.setHttpBridgeEnabled(false)
+                _uiState.update {
+                    it.copy(
+                        httpBridgeEnabled = false,
+                        httpBridgeListening = null,
+                        statusMessage = "HTTP bridge is off.",
+                    )
+                }
+                BridgeService.stop(app)
+            }
+        }
+    }
+
+    fun setHttpBridgeAllowLan(allow: Boolean) {
+        ioScope.launch {
+            preferences.setHttpBridgeAllowLan(allow)
+            _uiState.update { it.copy(httpBridgeAllowLan = allow) }
+            if (_uiState.value.httpBridgeEnabled) {
+                BridgeService.start(app)
+            }
+        }
+    }
+
+    fun rotateHttpBridgeToken() {
+        ioScope.launch {
+            val token = preferences.rotateHttpBridgeToken()
+            _uiState.update {
+                it.copy(
+                    httpBridgeToken = token,
+                    statusMessage = "HTTP bridge token replaced. Update Cursor or the other app.",
+                )
+            }
+            if (_uiState.value.httpBridgeEnabled) {
+                BridgeService.start(app)
+            }
+        }
+    }
+
+    fun markHttpBridgeTokenCopied() {
+        _uiState.update { it.copy(statusMessage = "HTTP bridge token copied.") }
+    }
+
+    fun markHttpBridgeListening(where: String?) {
+        _uiState.update { it.copy(httpBridgeListening = where) }
+    }
+
+    suspend fun awaitHttpBridgeConfig(): HttpBridgeConfig {
+        return HttpBridgeConfig(
+            enabled = preferences.httpBridgeEnabled.first(),
+            allowLan = preferences.httpBridgeAllowLan.first(),
+            token = preferences.httpBridgeToken.first(),
+            port = HttpBridgeConfig.DEFAULT_PORT,
+        )
+    }
+
     fun startWatching() {
         val state = _uiState.value
         if (!state.modelReady) {
@@ -443,6 +538,13 @@ class OrganizerRuntime(private val app: Application) {
         ensureEngineLoaded()
         ensureWatchLoop()
         OrganizerService.start(app)
+    }
+
+    fun startWatchingOrThrow() {
+        val state = _uiState.value
+        if (!state.modelReady) throw ModelNotReadyException()
+        if (state.watchFolderUri.isNullOrBlank()) throw MissingInboxFolderException()
+        startWatching()
     }
 
     fun stopWatching() {

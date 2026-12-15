@@ -5,4 +5,8 @@
     <string name="watch_notification_title">Watching inbox</string>
     <string name="watch_notification_text">New files are classified offline with Gemma 4</string>
     <string name="app_function_display_description">Scan the selected inbox folder and file documents into your categories.</string>
+    <string name="bridge_channel_name">HTTP bridge</string>
+    <string name="bridge_notification_title">HTTP bridge</string>
+    <string name="bridge_notification_starting">Starting the HTTP bridge.</string>
+    <string name="bridge_notification_text">Listening on %1$s. Token required.</string>
 </resources>

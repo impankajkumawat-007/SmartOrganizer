@@ -1,6 +1,9 @@
 package com.smartorganizer.agent.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -22,12 +25,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -41,9 +47,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +72,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.smartorganizer.agent.bridge.HttpBridgeConfig
+import com.smartorganizer.agent.bridge.lanIpv4Address
 import com.smartorganizer.agent.data.OrganizerFolder
 import com.smartorganizer.agent.llm.ModelCatalog
 import com.smartorganizer.agent.llm.OrganizerModel
@@ -138,6 +148,14 @@ fun HomeRoute(viewModel: OrganizerViewModel = viewModel()) {
         onToggleWatch = {
             if (state.watching) viewModel.stopWatching() else viewModel.startWatching()
         },
+        onToggleHttpBridge = viewModel::setHttpBridgeEnabled,
+        onToggleHttpBridgeLan = viewModel::setHttpBridgeAllowLan,
+        onCopyHttpBridgeToken = {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Smart Organizer bridge token", state.httpBridgeToken))
+            viewModel.markHttpBridgeTokenCopied()
+        },
+        onRotateHttpBridgeToken = viewModel::rotateHttpBridgeToken,
         onAddFolder = viewModel::addFolder,
         onRemoveFolder = viewModel::removeFolder,
         onResetFolders = viewModel::resetFolders,
@@ -179,6 +197,10 @@ private fun HomeScreen(
     onImportModel: () -> Unit,
     onPickFolder: () -> Unit,
     onToggleWatch: () -> Unit,
+    onToggleHttpBridge: (Boolean) -> Unit,
+    onToggleHttpBridgeLan: (Boolean) -> Unit,
+    onCopyHttpBridgeToken: () -> Unit,
+    onRotateHttpBridgeToken: () -> Unit,
     onAddFolder: (String, String) -> Unit,
     onRemoveFolder: (String) -> Unit,
     onResetFolders: () -> Unit,
@@ -210,6 +232,13 @@ private fun HomeScreen(
             FailureBanner(state)
             ModelCard(state, onSelectModel, onTokenChange, onDownload, onCancelDownload, onImportModel)
             FolderCard(state, onPickFolder, onToggleWatch)
+            HttpBridgeCard(
+                state,
+                onToggleHttpBridge,
+                onToggleHttpBridgeLan,
+                onCopyHttpBridgeToken,
+                onRotateHttpBridgeToken,
+            )
             CategoriesCard(
                 state,
                 onAddFolder,
@@ -375,6 +404,108 @@ private fun FolderCard(
                 Text(if (state.watching) "Stop watching" else "Start watching")
             }
         }
+    }
+}
+
+@Composable
+private fun HttpBridgeCard(
+    state: OrganizerUiState,
+    onToggleHttpBridge: (Boolean) -> Unit,
+    onToggleHttpBridgeLan: (Boolean) -> Unit,
+    onCopyHttpBridgeToken: () -> Unit,
+    onRotateHttpBridgeToken: () -> Unit,
+) {
+    val loopbackUrl = "http://${HttpBridgeConfig.LOOPBACK_HOST}:${state.httpBridgePort}"
+    val lanIp = lanIpv4Address()
+    val lanUrl = lanIp?.let { "http://$it:${state.httpBridgePort}" }
+    val tokenPreview = if (state.httpBridgeToken.isBlank()) {
+        "A token is created when you turn the bridge on."
+    } else {
+        state.httpBridgeToken
+    }
+    SectionCard(icon = Icons.Outlined.Link, title = "HTTP bridge") {
+        Text(
+            "Let Cursor on a Mac or another app on this phone call inbox status, organize, and watch over HTTP. Off by default.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Enable bridge", style = MaterialTheme.typography.titleMedium)
+            Switch(
+                checked = state.httpBridgeEnabled,
+                onCheckedChange = onToggleHttpBridge,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Allow Wi‑Fi clients", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Off: only this phone and adb forward from a Mac. On: any device on the same Wi‑Fi with the token.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = state.httpBridgeAllowLan,
+                onCheckedChange = onToggleHttpBridgeLan,
+                enabled = state.httpBridgeEnabled,
+            )
+        }
+        if (state.httpBridgeEnabled) {
+            StatusRow(
+                text = state.httpBridgeListening?.let { "Listening on $it" } ?: "Starting…",
+                color = Moss,
+            )
+            Text("Loopback (Mac via adb forward)", style = MaterialTheme.typography.titleMedium)
+            Text(loopbackUrl, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "adb forward tcp:${state.httpBridgePort} tcp:${state.httpBridgePort}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (state.httpBridgeAllowLan) {
+                Text("Wi‑Fi URL", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    lanUrl ?: "No IPv4 address yet. Join Wi‑Fi and toggle the bridge.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Text("Bearer token", style = MaterialTheme.typography.titleMedium)
+        Text(
+            tokenPreview,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onCopyHttpBridgeToken,
+                enabled = state.httpBridgeToken.isNotBlank(),
+            ) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Copy token")
+            }
+            IconButton(
+                onClick = onRotateHttpBridgeToken,
+                enabled = state.httpBridgeToken.isNotBlank(),
+            ) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Replace token")
+            }
+        }
+        Text(
+            "curl -H \"Authorization: Bearer <token>\" $loopbackUrl/v1/inbox/status",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

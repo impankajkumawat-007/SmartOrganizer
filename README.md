@@ -51,3 +51,39 @@ Install the debug APK and grant notification permission when asked, so the watch
 6. Fix mistakes under **Recently sorted**; export JSONL when you have enough corrections.
 
 Do not pack model weights inside the APK. The app stores them under its private `files/models/` directory and reuses them on later launches. Stop watching before switching models.
+
+## HTTP bridge (Cursor on Mac or another app)
+
+The HTTP bridge is **off by default**. Turn it on in the app after the inbox folder and model are set up. Requests need `Authorization: Bearer <token>` from the **HTTP bridge** card. Grant notification permission so the bridge service can stay running.
+
+| Method | Path | What it does |
+|--------|------|----------------|
+| `GET` | `/v1/health` | Liveness (no token) |
+| `GET` | `/v1/inbox/status` | Inbox, pending files, model ready, watching |
+| `GET` | `/v1/inbox/scan` | Same as status; errors if no folder is selected |
+| `POST` | `/v1/inbox/organize` | Classify and move pending files. Body `{"maxFiles":0}` means all |
+| `POST` | `/v1/watch/start` | Start the same watch loop as the in-app button |
+| `POST` | `/v1/watch/stop` | Pause watching |
+
+### Cursor on a Mac (USB)
+
+Use **`adb forward`** (Mac → phone). Do not use `adb reverse`: that binds 8787 on the phone, which the bridge already uses.
+
+```bash
+adb forward tcp:8787 tcp:8787
+export SMART_ORGANIZER_TOKEN='paste-token-from-the-app'
+curl -s -H "Authorization: Bearer $SMART_ORGANIZER_TOKEN" \
+  http://127.0.0.1:8787/v1/inbox/status
+curl -s -X POST -H "Authorization: Bearer $SMART_ORGANIZER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"maxFiles":0}' \
+  http://127.0.0.1:8787/v1/inbox/organize
+```
+
+`scripts/smart-organizer-bridge.sh` wraps those calls (`status`, `scan`, `organize`, `watch-start`, `watch-stop`). Organize can take several minutes; the script uses a long timeout.
+
+Leave **Allow Wi‑Fi clients** off unless you need a phone on the same network. Then use `http://<phone-ip>:8787` with the same token.
+
+### Another app on the same phone
+
+Keep the bridge on. Call `http://127.0.0.1:8787` with OkHttp (or similar), the bearer token, and a long read timeout on `organize`. The second app needs cleartext HTTP to localhost if it uses `http://`.

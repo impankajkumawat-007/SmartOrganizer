@@ -10,5 +10,6 @@ class SmartOrganizerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         runtime = OrganizerRuntime(this)
+        runtime.startHttpBridgeIfEnabled()
     }
 }

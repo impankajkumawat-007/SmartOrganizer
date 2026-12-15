@@ -1,9 +1,11 @@
 package com.smartorganizer.agent.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -19,6 +21,15 @@ class UserPreferences(private val context: Context) {
     }
     val folders: Flow<List<OrganizerFolder>> = context.dataStore.data.map { prefs ->
         decodeFolders(prefs[FOLDERS_JSON])
+    }
+    val httpBridgeEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[HTTP_BRIDGE_ENABLED] ?: false
+    }
+    val httpBridgeAllowLan: Flow<Boolean> = context.dataStore.data.map {
+        it[HTTP_BRIDGE_ALLOW_LAN] ?: false
+    }
+    val httpBridgeToken: Flow<String> = context.dataStore.data.map {
+        it[HTTP_BRIDGE_TOKEN].orEmpty()
     }
 
     suspend fun setWatchFolderUri(uri: String) {
@@ -89,11 +100,42 @@ class UserPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setHttpBridgeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[HTTP_BRIDGE_ENABLED] = enabled }
+    }
+
+    suspend fun setHttpBridgeAllowLan(allow: Boolean) {
+        context.dataStore.edit { it[HTTP_BRIDGE_ALLOW_LAN] = allow }
+    }
+
+    suspend fun ensureHttpBridgeToken(): String {
+        var token = ""
+        context.dataStore.edit { prefs ->
+            token = prefs[HTTP_BRIDGE_TOKEN].orEmpty()
+            if (token.isBlank()) {
+                token = newBridgeToken()
+                prefs[HTTP_BRIDGE_TOKEN] = token
+            }
+        }
+        return token
+    }
+
+    suspend fun rotateHttpBridgeToken(): String {
+        val token = newBridgeToken()
+        context.dataStore.edit { it[HTTP_BRIDGE_TOKEN] = token }
+        return token
+    }
+
     private companion object {
         val WATCH_FOLDER_URI = stringPreferencesKey("watch_folder_uri")
         val HF_TOKEN = stringPreferencesKey("hf_token")
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
         val FOLDERS_JSON = stringPreferencesKey("folders_json")
+        val HTTP_BRIDGE_ENABLED = booleanPreferencesKey("http_bridge_enabled")
+        val HTTP_BRIDGE_ALLOW_LAN = booleanPreferencesKey("http_bridge_allow_lan")
+        val HTTP_BRIDGE_TOKEN = stringPreferencesKey("http_bridge_token")
+
+        fun newBridgeToken(): String = UUID.randomUUID().toString()
 
         fun encodeFolders(folders: List<OrganizerFolder>): String {
             val array = JSONArray()
