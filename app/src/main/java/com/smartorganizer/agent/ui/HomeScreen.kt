@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Memory
@@ -33,10 +36,11 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -54,9 +58,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.smartorganizer.agent.data.OrganizedFile
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.smartorganizer.agent.data.OrganizerFolder
 import com.smartorganizer.agent.llm.ModelCatalog
 import com.smartorganizer.agent.llm.OrganizerModel
 import com.smartorganizer.agent.runtime.OrganizerUiState
@@ -64,8 +72,6 @@ import com.smartorganizer.agent.ui.theme.Danger
 import com.smartorganizer.agent.ui.theme.Gold
 import com.smartorganizer.agent.ui.theme.Ink
 import com.smartorganizer.agent.ui.theme.Moss
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun HomeRoute(viewModel: OrganizerViewModel = viewModel()) {
@@ -93,6 +99,17 @@ fun HomeRoute(viewModel: OrganizerViewModel = viewModel()) {
         if (uri != null) viewModel.importModel(uri)
     }
 
+    var sampleUri by remember { mutableStateOf<Uri?>(null) }
+    var sampleName by remember { mutableStateOf<String?>(null) }
+    val samplePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            sampleUri = uri
+            sampleName = DocumentFile.fromSingleUri(context, uri)?.name ?: "Selected file"
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.refreshModel()
         if (Build.VERSION.SDK_INT >= 33) {
@@ -100,7 +117,14 @@ fun HomeRoute(viewModel: OrganizerViewModel = viewModel()) {
         }
     }
 
-    HomeScreen(
+    val navController = rememberNavController()
+    NavHost(
+        navController = navController,
+        startDestination = HomeDestination,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        composable(HomeDestination) {
+            HomeScreen(
         state = state,
         onSelectModel = viewModel::setSelectedModel,
         onTokenChange = viewModel::setHuggingFaceToken,
@@ -114,8 +138,36 @@ fun HomeRoute(viewModel: OrganizerViewModel = viewModel()) {
         onToggleWatch = {
             if (state.watching) viewModel.stopWatching() else viewModel.startWatching()
         },
-    )
+        onAddFolder = viewModel::addFolder,
+        onRemoveFolder = viewModel::removeFolder,
+        onResetFolders = viewModel::resetFolders,
+        sampleFileName = sampleName,
+        onPickSample = { samplePicker.launch(arrayOf("*/*")) },
+        onCreateCategoryFromSample = { name, hint ->
+            val uri = sampleUri
+            if (uri != null) {
+                viewModel.createCategoryFromSample(uri, name, hint)
+                sampleUri = null
+                sampleName = null
+            }
+        },
+        onExportTraining = viewModel::exportTrainingData,
+        onOpenRecent = { navController.navigate(RecentDestination) },
+            )
+        }
+        composable(RecentDestination) {
+            RecentlySortedScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onCorrectFolder = viewModel::correctFolder,
+                onCreateCategory = viewModel::createCategoryFromSorted,
+            )
+        }
+    }
 }
+
+private const val HomeDestination = "home"
+private const val RecentDestination = "recent"
 
 @Composable
 private fun HomeScreen(
@@ -127,6 +179,14 @@ private fun HomeScreen(
     onImportModel: () -> Unit,
     onPickFolder: () -> Unit,
     onToggleWatch: () -> Unit,
+    onAddFolder: (String, String) -> Unit,
+    onRemoveFolder: (String) -> Unit,
+    onResetFolders: () -> Unit,
+    sampleFileName: String?,
+    onPickSample: () -> Unit,
+    onCreateCategoryFromSample: (String, String) -> Unit,
+    onExportTraining: () -> Unit,
+    onOpenRecent: () -> Unit,
 ) {
     Scaffold { padding ->
         Column(
@@ -141,7 +201,7 @@ private fun HomeScreen(
             Column {
                 Text("Smart Organizer", style = MaterialTheme.typography.headlineLarge, color = Ink)
                 Text(
-                    "Drop files into one folder. ML Kit reads text; the selected model files them by meaning.",
+                    "Drop files into one folder. ML Kit reads text; the selected model files them into your folders.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -150,7 +210,34 @@ private fun HomeScreen(
             FailureBanner(state)
             ModelCard(state, onSelectModel, onTokenChange, onDownload, onCancelDownload, onImportModel)
             FolderCard(state, onPickFolder, onToggleWatch)
-            HistoryCard(state.recentFiles)
+            CategoriesCard(
+                state,
+                onAddFolder,
+                onRemoveFolder,
+                onResetFolders,
+                onExportTraining,
+                sampleFileName,
+                onPickSample,
+                onCreateCategoryFromSample,
+            )
+            Button(
+                onClick = onOpenRecent,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    if (state.recentFiles.isEmpty()) {
+                        "Recently sorted"
+                    } else {
+                        "Recently sorted (${state.recentFiles.size})"
+                    },
+                )
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -257,7 +344,7 @@ private fun FolderCard(
 ) {
     SectionCard(icon = Icons.Outlined.FolderOpen, title = "Inbox folder") {
         Text(
-            "Pick the parent folder to watch. Resume, Ticket, Bill and other folders are created inside it.",
+            "Pick the parent folder to watch. Category folders (Grocery, Application, …) are created inside it.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
@@ -286,8 +373,151 @@ private fun FolderCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FailureBanner(state: OrganizerUiState) {
+private fun CategoriesCard(
+    state: OrganizerUiState,
+    onAddFolder: (String, String) -> Unit,
+    onRemoveFolder: (String) -> Unit,
+    onResetFolders: () -> Unit,
+    onExportTraining: () -> Unit,
+    sampleFileName: String?,
+    onPickSample: () -> Unit,
+    onCreateCategoryFromSample: (String, String) -> Unit,
+) {
+    var newName by remember { mutableStateOf("") }
+    var newHint by remember { mutableStateOf("") }
+    var sampleFolder by remember { mutableStateOf("") }
+    var sampleHint by remember { mutableStateOf("") }
+    val sampleFolderReady = folderNameAllowed(sampleFolder)
+    val inboxReady = !state.watchFolderUri.isNullOrBlank()
+    SectionCard(icon = Icons.Outlined.CreateNewFolder, title = "Folders") {
+        Text(
+            "The model must pick one of these names. Add Grocery, Application, or any custom folder. Low confidence goes to Review.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            state.folders.forEach { folder ->
+                FilterChip(
+                    selected = true,
+                    onClick = {
+                        if (!folder.name.equals(OrganizerFolder.OTHER, ignoreCase = true)) {
+                            onRemoveFolder(folder.name)
+                        }
+                    },
+                    label = { Text(folder.name) },
+                )
+            }
+        }
+        Text(
+            "Tap a chip to remove it (Other stays). Add new folders below.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = newName,
+            onValueChange = { newName = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("New folder name") },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = newHint,
+            onValueChange = { newHint = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Short hint for the model (optional)") },
+            singleLine = true,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    if (newName.isNotBlank()) {
+                        onAddFolder(newName, newHint)
+                        newName = ""
+                        newHint = ""
+                    }
+                },
+                enabled = newName.isNotBlank(),
+            ) { Text("Add folder") }
+            OutlinedButton(onClick = onResetFolders) { Text("Reset defaults") }
+        }
+        Text("New category from a sample", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Pick one example file and the folder name it should move into. The file is filed under your inbox, and that folder is used for later sorting.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedButton(onClick = onPickSample) {
+            Text(if (sampleFileName == null) "Choose sample file" else "Change sample file")
+        }
+        if (sampleFileName != null) {
+            Text(
+                "Sample: $sampleFileName",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        OutlinedTextField(
+            value = sampleFolder,
+            onValueChange = { sampleFolder = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Folder name") },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = sampleHint,
+            onValueChange = { sampleHint = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Short hint for the model (optional)") },
+            singleLine = true,
+        )
+        if (sampleFolder.isNotBlank() && !sampleFolderReady) {
+            Text(
+                "Other and Review are reserved. Pick a new folder name.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Danger,
+            )
+        }
+        if (!inboxReady) {
+            Text(
+                "Choose an inbox folder first so the sample has somewhere to move.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            "Leave the hint blank to use text from the sample as the example.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(
+            onClick = {
+                onCreateCategoryFromSample(sampleFolder, sampleHint)
+                sampleFolder = ""
+                sampleHint = ""
+            },
+            enabled = sampleFileName != null && sampleFolderReady && inboxReady,
+        ) { Text("Create category and move file") }
+        Text(
+            "Training corrections saved: ${state.trainingExampleCount}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedButton(
+            onClick = onExportTraining,
+            enabled = state.trainingExampleCount > 0,
+        ) {
+            Text("Export training JSONL")
+        }
+        state.lastExportPath?.let { path ->
+            Text(path, style = MaterialTheme.typography.bodyMedium, color = Moss)
+        }
+    }
+}
+
+@Composable
+internal fun FailureBanner(state: OrganizerUiState) {
     val message = state.errorMessage ?: return
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFFFFECEC)),
@@ -309,32 +539,6 @@ private fun FailureBanner(state: OrganizerUiState) {
                 fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.bodyMedium,
             )
-        }
-    }
-}
-
-@Composable
-private fun HistoryCard(files: List<OrganizedFile>) {
-    SectionCard(icon = Icons.Rounded.CheckCircle, title = "Recently sorted") {
-        if (files.isEmpty()) {
-            Text("Nothing sorted yet. Add a PDF or photo to the inbox after watching starts.")
-        } else {
-            files.take(20).forEach { file ->
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    Text(file.originalName, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${file.destinationFolder}  ·  ${(file.confidence * 100).toInt()}%  ·  ${
-                            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                                .format(Date(file.organizedAt))
-                        }",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (file.reason.isNotBlank()) {
-                        Text(file.reason, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
         }
     }
 }

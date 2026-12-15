@@ -12,68 +12,54 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
-import androidx.lifecycle.lifecycleScope
 import com.smartorganizer.agent.MainActivity
 import com.smartorganizer.agent.R
 import com.smartorganizer.agent.SmartOrganizerApp
 import com.smartorganizer.agent.runtime.OrganizerRuntime
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 class OrganizerService : LifecycleService() {
     private val runtime: OrganizerRuntime
         get() = (application as SmartOrganizerApp).runtime
 
+    private var watchGeneration = 0
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        promoteToForeground("Watching the inbox. New files are sorted offline.")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_STOP) {
+            runtime.stopWatchLoop(watchGeneration)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        promoteToForeground("Checking the inbox for new files.")
+        watchGeneration = runtime.ensureWatchLoop()
+        runtime.setWatchingFromService(true)
+        runtime.ensureEngineLoaded()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        runtime.stopWatchLoop(watchGeneration)
+        super.onDestroy()
+    }
+
+    private fun promoteToForeground(text: String) {
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            notification("Watching the inbox. New files are sorted offline."),
+            notification(text),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else {
                 0
             },
         )
-        runtime.setWatchingFromService(true)
-        runtime.ensureEngineLoaded()
-        lifecycleScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                runCatching { runtime.processInboxOnce() }
-                    .onFailure { error ->
-                        if (error !is kotlinx.coroutines.CancellationException) {
-                            runtime.recordFailure("Inbox watch stopped on this pass", error)
-                        }
-                    }
-                val processing = runtime.uiState.value.processingName
-                updateNotification(
-                    if (processing != null) {
-                        "Sorting $processing"
-                    } else {
-                        "Watching the inbox with ${runtime.uiState.value.selectedModel.displayName}"
-                    }
-                )
-                delay(POLL_MS)
-            }
-        }
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        return START_STICKY
-    }
-
-    override fun onDestroy() {
-        runtime.setWatchingFromService(false)
-        super.onDestroy()
     }
 
     override fun onBind(intent: Intent): IBinder? {
@@ -108,14 +94,9 @@ class OrganizerService : LifecycleService() {
             .build()
     }
 
-    private fun updateNotification(text: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
-    }
-
     companion object {
         private const val CHANNEL_ID = "organizer-watch"
         private const val NOTIFICATION_ID = 31
-        private const val POLL_MS = 6_000L
         private const val ACTION_STOP = "com.smartorganizer.agent.STOP_WATCH"
 
         fun start(context: Context) {
@@ -124,7 +105,8 @@ class OrganizerService : LifecycleService() {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, OrganizerService::class.java))
+            val intent = Intent(context, OrganizerService::class.java).setAction(ACTION_STOP)
+            context.startService(intent)
         }
     }
 }

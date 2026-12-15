@@ -20,4 +20,13 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun startWatching() = runtime.startWatching()
     fun stopWatching() = runtime.stopWatching()
     fun refreshModel() = runtime.refreshModelStatus()
+    fun addFolder(name: String, description: String = "") = runtime.addFolder(name, description)
+    fun removeFolder(name: String) = runtime.removeFolder(name)
+    fun resetFolders() = runtime.resetFolders()
+    fun correctFolder(fileId: Long, newFolder: String) = runtime.correctFolder(fileId, newFolder)
+    fun createCategoryFromSorted(fileId: Long, folderName: String, hint: String) =
+        runtime.createCategoryFromSorted(fileId, folderName, hint)
+    fun createCategoryFromSample(uri: Uri, folderName: String, hint: String) =
+        runtime.createCategoryFromSample(uri, folderName, hint)
+    fun exportTrainingData() = runtime.exportTrainingData()
 }

@@ -3,12 +3,14 @@ package com.smartorganizer.agent.files
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
-import com.smartorganizer.agent.data.DocumentCategory
+import com.smartorganizer.agent.data.OrganizerFolder
 
 class InboxScanner(private val context: Context) {
-    fun listInbox(treeUri: Uri): List<DocumentFile> {
+    fun listInbox(treeUri: Uri, folderNames: List<String> = emptyList()): List<DocumentFile> {
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
-        val skip = DocumentCategory.entries.map { it.folderName.lowercase() }.toSet()
+        val skip = (folderNames + OrganizerFolder.defaults.map { it.name } + OrganizerFolder.REVIEW)
+            .map { it.lowercase() }
+            .toSet()
         val now = System.currentTimeMillis()
         return root.listFiles()
             .filter { file ->

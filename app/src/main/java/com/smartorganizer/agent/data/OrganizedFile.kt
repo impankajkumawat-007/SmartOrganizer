@@ -14,5 +14,6 @@ data class OrganizedFile(
     val mimeType: String,
     val confidence: Float,
     val reason: String,
+    val ocrSnippet: String = "",
     val organizedAt: Long,
 )

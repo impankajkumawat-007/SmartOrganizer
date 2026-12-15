@@ -1,6 +1,7 @@
 package com.smartorganizer.agent.runtime
 
 import com.smartorganizer.agent.data.OrganizedFile
+import com.smartorganizer.agent.data.OrganizerFolder
 import com.smartorganizer.agent.llm.ModelCatalog
 import com.smartorganizer.agent.llm.OrganizerModel
 
@@ -17,6 +18,9 @@ data class OrganizerUiState(
     val watching: Boolean = false,
     val processingName: String? = null,
     val huggingFaceToken: String = "",
+    val folders: List<OrganizerFolder> = OrganizerFolder.defaults,
+    val trainingExampleCount: Int = 0,
+    val lastExportPath: String? = null,
     val statusMessage: String = "Pick a model, download it once, then sorting stays offline.",
     val errorMessage: String? = null,
     val recentFiles: List<OrganizedFile> = emptyList(),

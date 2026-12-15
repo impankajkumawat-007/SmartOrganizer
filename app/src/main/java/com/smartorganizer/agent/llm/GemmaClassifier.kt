@@ -8,12 +8,12 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
-import com.smartorganizer.agent.data.DocumentCategory
+import com.smartorganizer.agent.data.OrganizerFolder
 import java.io.File
 import org.json.JSONObject
 
 data class Classification(
-    val category: DocumentCategory,
+    val folder: String,
     val confidence: Float,
     val reason: String,
     val raw: String,
@@ -104,12 +104,14 @@ class GemmaClassifier {
         mimeType: String,
         imagePaths: List<String>,
         extractedText: String,
+        folders: List<OrganizerFolder>,
     ): Classification {
         val current = engine ?: error("The selected model is not loaded yet.")
+        val allowed = folders.ifEmpty { OrganizerFolder.defaults }
         val contents = buildContents(fileName, mimeType, imagePaths, extractedText)
         val conversation = current.createConversation(
             ConversationConfig(
-                systemInstruction = Contents.of(SYSTEM_PROMPT),
+                systemInstruction = Contents.of(buildSystemPrompt(allowed)),
                 samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
                 maxOutputToken = 96,
                 thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
@@ -117,7 +119,7 @@ class GemmaClassifier {
         )
         return try {
             val response = conversation.sendMessage(contents)
-            parse(response.toString())
+            parse(response.toString(), allowed)
         } finally {
             runCatching { conversation.close() }
         }
@@ -140,7 +142,7 @@ class GemmaClassifier {
         extractedText: String,
     ): Contents {
         val prompt = buildString {
-            appendLine("Classify this file into exactly one category.")
+            appendLine("Classify this file into exactly one folder from the allowed list.")
             appendLine("File name: $fileName")
             appendLine("MIME type: ${mimeType.ifBlank { "unknown" }}")
             if (extractedText.isNotBlank()) {
@@ -166,41 +168,44 @@ class GemmaClassifier {
         return Contents.of(*parts.toTypedArray())
     }
 
-    private fun parse(raw: String): Classification {
+    private fun parse(raw: String, folders: List<OrganizerFolder>): Classification {
         val jsonText = raw
             .substringAfter("{", missingDelimiterValue = "")
             .substringBeforeLast("}", missingDelimiterValue = "")
             .let { if (it.isBlank()) raw else "{$it}" }
 
         val parsed = runCatching { JSONObject(jsonText) }.getOrNull()
-        val category = DocumentCategory.fromModelLabel(
-            parsed?.optString("folder")?.ifBlank { parsed.optString("category") },
-        )
         val confidence = parsed?.optDouble("confidence", 0.6)?.toFloat()?.coerceIn(0f, 1f) ?: 0.55f
         val reason = parsed?.optString("reason").orEmpty().ifBlank { "On-device classification" }
-        val finalCategory = if (confidence < 0.45f) DocumentCategory.REVIEW else category
-        return Classification(finalCategory, confidence, reason, raw)
+        val folder = OrganizerFolder.resolve(
+            raw = parsed?.optString("folder")?.ifBlank { parsed.optString("category") },
+            allowed = folders,
+            confidence = confidence,
+        )
+        return Classification(folder, confidence, reason, raw)
     }
 
     companion object {
-        private val SYSTEM_PROMPT = """
-            You are an on-device document organizer. Use the file name, ML Kit OCR text, and any attached images.
-            Choose exactly one folder from: Resume, Ticket, Bill, ID, Notes, Screenshot, Photo, Other.
+        fun buildSystemPrompt(folders: List<OrganizerFolder>): String {
+            val names = folders.joinToString(", ") { it.name }
+            val rules = folders.joinToString("\n") { folder ->
+                val hint = folder.description.ifBlank { "documents that belong in ${folder.name}" }
+                "- ${folder.name}: $hint"
+            }
+            return """
+                You are an on-device document organizer. Use the file name, ML Kit OCR text, and any attached images.
+                Choose exactly one folder from: $names.
 
-            Rules:
-            - Resume: CV, curriculum vitae, job application.
-            - Ticket: boarding pass, train/bus/movie/event ticket, e-ticket.
-            - Bill: invoice, receipt, utility bill, tax invoice.
-            - ID: passport, Aadhaar, PAN, driving licence, identity card.
-            - Notes: handwritten or typed notes, meeting notes.
-            - Screenshot: phone or computer screenshot.
-            - Photo: a personal camera photo that is not a document.
-            - Other: anything else.
+                Rules:
+                $rules
 
-            A ticket photo and a ticket PDF both go to Ticket. A resume PDF goes to Resume.
-            If there is no OCR text and the file is a camera image, choose Photo unless it is clearly a document.
-            Reply with JSON only, no markdown:
-            {"folder":"Ticket","confidence":0.86,"reason":"boarding pass"}
-        """.trimIndent()
+                A ticket photo and a ticket PDF both go to Ticket when that folder exists.
+                A grocery shopping list goes to Grocery when that folder exists.
+                A formal application or request letter goes to Application when that folder exists.
+                If there is no OCR text and the file is a camera image, choose Photo unless it is clearly a document.
+                Reply with JSON only, no markdown:
+                {"folder":"Grocery","confidence":0.86,"reason":"shopping list"}
+            """.trimIndent()
+        }
     }
 }
